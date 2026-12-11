@@ -23,7 +23,10 @@ export async function GET(request: NextRequest) {
     const status = searchParams.get('status')
     const paymentStatus = searchParams.get('paymentStatus')
     const clientId = searchParams.get('clientId')
-    const search = searchParams.get('search')
+    const search = searchParams.get('search')?.trim()
+    if (search && search.length > 200) {
+      return NextResponse.json({ error: 'Search must be at most 200 characters' }, { status: 400 })
+    }
 
     // Use retry logic for the main query
     const result = await executeWithRetry(async () => {
@@ -32,6 +35,7 @@ export async function GET(request: NextRequest) {
         .select(`
           *,
           client:clients(*),
+          search_client:clients(),
           worker:workers(*),
           services:work_order_services(
             *,
@@ -55,8 +59,14 @@ export async function GET(request: NextRequest) {
       }
 
       if (search) {
-        // Search in client name, notes, and order ID
-        query = query.or(`clients.name.ilike.%${search}%,notes.ilike.%${search}%,id.ilike.%${search}%`)
+        // Use an empty relation embed for cross-table OR filtering; UUIDs only support equality.
+        const pattern = `%${search}%`
+        const quotedPattern = '"' + pattern.replace(/\\/g, '\\\\').replace(/"/g, '\\"') + '"'
+        const filters = ['search_client.not.is.null', `notes.ilike.${quotedPattern}`]
+        if (/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(search)) {
+          filters.push(`id.eq.${search}`)
+        }
+        query = query.ilike('search_client.name', pattern).or(filters.join(','))
       }
 
       // Add pagination
