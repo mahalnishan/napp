@@ -1,6 +1,6 @@
 'use client'
 
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useRef } from 'react'
 import { createClient } from '@/lib/supabase/client'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -39,7 +39,11 @@ export default function OrdersPage() {
   const [totalOrders, setTotalOrders] = useState(0)
   const [totalPages, setTotalPages] = useState(0)
 
+  const requestSequence = useRef(0)
+
   const fetchOrders = async () => {
+    const sequence = ++requestSequence.current
+    setError(null)
     try {
       const supabase = createClient()
       const { data: { user } } = await supabase.auth.getUser()
@@ -59,6 +63,10 @@ export default function OrdersPage() {
         params.append('clientId', clientFilter)
       }
 
+      if (paymentFilter !== 'all') {
+        params.append('paymentStatus', paymentFilter)
+      }
+
       if (searchTerm) {
         params.append('search', searchTerm)
       }
@@ -66,6 +74,8 @@ export default function OrdersPage() {
       // Use the API endpoint for pagination and filtering
       const response = await fetch(`/api/orders?${params.toString()}`)
       const data = await response.json()
+
+      if (sequence !== requestSequence.current) return
 
       if (response.ok) {
         setOrders(data.orders || [])
@@ -75,26 +85,17 @@ export default function OrdersPage() {
         setError(data.error || 'Failed to fetch orders')
       }
     } catch (error) {
-      setError('Failed to fetch orders')
+      if (sequence === requestSequence.current) setError('Failed to fetch orders')
     } finally {
-      setLoading(false)
+      if (sequence === requestSequence.current) setLoading(false)
     }
   }
 
+  // All filters and pagination are applied by the server.
   useEffect(() => {
     fetchOrders()
-  }, [])
-
-  // Refetch when filters or pagination change
-  useEffect(() => {
-    setCurrentPage(1) // Reset to first page when filters change
-    fetchOrders()
-  }, [statusFilter, clientFilter, paymentFilter, searchTerm, pageSize])
-
-  // Refetch when page changes
-  useEffect(() => {
-    fetchOrders()
-  }, [currentPage])
+    return () => { requestSequence.current++ }
+  }, [statusFilter, clientFilter, paymentFilter, searchTerm, pageSize, currentPage])
 
   const fetchClients = async () => {
     try {
@@ -123,26 +124,7 @@ export default function OrdersPage() {
   }, [])
 
   // Filter and sort orders
-  const filteredOrders = orders
-    .filter(order => {
-      const matchesSearch = 
-        order.client?.name?.toLowerCase().includes(searchTerm.toLowerCase()) ||
-        order.id.toLowerCase().includes(searchTerm.toLowerCase()) ||
-        order.status.toLowerCase().includes(searchTerm.toLowerCase())
-      
-      // Map filter values to database values
-      const statusFilterMap: Record<string, string> = {
-        'all': 'all',
-        'pending': 'Pending',
-        'in_progress': 'In Progress',
-        'completed': 'Completed',
-        'cancelled': 'Cancelled'
-      }
-      
-      const matchesStatus = statusFilter === 'all' || order.status === statusFilterMap[statusFilter]
-      
-      return matchesSearch && matchesStatus
-    })
+  const filteredOrders = [...orders]
     .sort((a, b) => {
       let aValue: any = a[sortField as keyof WorkOrderWithDetails]
       let bValue: any = b[sortField as keyof WorkOrderWithDetails]
@@ -371,7 +353,12 @@ export default function OrdersPage() {
         order.order_amount || 0,
         formatDate(order.created_at)
       ])
-    ].map(row => row.join(',')).join('\n')
+    ].map(row => row.map(value => {
+      let cell = String(value ?? '')
+      // Prevent spreadsheet formula execution from user-controlled text.
+      if (typeof value === 'string' && /^[\s\uFEFF]*[=+\-@]|^[\t\r\n]/.test(cell)) cell = "'" + cell
+      return '"' + cell.replace(/"/g, '""') + '"'
+    }).join(',')).join('\r\n')
 
     const blob = new Blob([csvContent], { type: 'text/csv' })
     const url = window.URL.createObjectURL(blob)
@@ -652,11 +639,11 @@ export default function OrdersPage() {
           <Input
             placeholder="Search orders by client name, notes, or order ID..."
             value={searchTerm}
-            onChange={(e) => setSearchTerm(e.target.value)}
+            onChange={(e) => { setCurrentPage(1); setSearchTerm(e.target.value) }}
             className="pl-10 h-9"
           />
         </div>
-        <Select value={statusFilter} onValueChange={setStatusFilter}>
+        <Select value={statusFilter} onValueChange={(value) => { setCurrentPage(1); setStatusFilter(value) }}>
           <SelectTrigger className="w-full sm:w-48 h-9">
             <SelectValue placeholder="Filter by status" />
           </SelectTrigger>
@@ -669,7 +656,7 @@ export default function OrdersPage() {
             <SelectItem value="Archived">Archived</SelectItem>
           </SelectContent>
         </Select>
-        <Select value={clientFilter} onValueChange={setClientFilter}>
+        <Select value={clientFilter} onValueChange={(value) => { setCurrentPage(1); setClientFilter(value) }}>
           <SelectTrigger className="w-full sm:w-48 h-9">
             <SelectValue placeholder="Filter by client" />
           </SelectTrigger>
@@ -682,7 +669,7 @@ export default function OrdersPage() {
             ))}
           </SelectContent>
         </Select>
-        <Select value={paymentFilter} onValueChange={setPaymentFilter}>
+        <Select value={paymentFilter} onValueChange={(value) => { setCurrentPage(1); setPaymentFilter(value) }}>
           <SelectTrigger className="w-full sm:w-48 h-9">
             <SelectValue placeholder="Filter by payment" />
           </SelectTrigger>
@@ -693,7 +680,7 @@ export default function OrdersPage() {
             <SelectItem value="Paid">Paid</SelectItem>
           </SelectContent>
         </Select>
-        <Select value={pageSize.toString()} onValueChange={(value) => setPageSize(parseInt(value))}>
+        <Select value={pageSize.toString()} onValueChange={(value) => { setCurrentPage(1); setPageSize(parseInt(value)) }}>
           <SelectTrigger className="w-full sm:w-24 h-9">
             <SelectValue />
           </SelectTrigger>
