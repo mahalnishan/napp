@@ -15,9 +15,13 @@ export async function GET(request: NextRequest) {
     }
 
     const { searchParams } = new URL(request.url)
-    const page = parseInt(searchParams.get('page') || '1')
-    const limit = parseInt(searchParams.get('limit') || '10')
+    const page = Number(searchParams.get('page') ?? '1')
+    const limit = Number(searchParams.get('limit') ?? '10')
+    if (!Number.isSafeInteger(page) || page < 1 || !Number.isSafeInteger(limit) || limit < 1 || limit > 100 || !Number.isSafeInteger(page * limit)) {
+      return NextResponse.json({ error: 'Invalid pagination' }, { status: 400 })
+    }
     const status = searchParams.get('status')
+    const paymentStatus = searchParams.get('paymentStatus')
     const clientId = searchParams.get('clientId')
     const search = searchParams.get('search')
 
@@ -33,12 +37,17 @@ export async function GET(request: NextRequest) {
             *,
             service:services(*)
           )
-        `)
+        `, { count: 'exact' })
         .eq('user_id', user.id)
         .order('created_at', { ascending: false })
+        .order('id', { ascending: false })
 
       if (status && status !== 'all') {
         query = query.eq('status', status)
+      }
+
+      if (paymentStatus && paymentStatus !== 'all') {
+        query = query.eq('order_payment_status', paymentStatus)
       }
 
       if (clientId) {
@@ -57,37 +66,12 @@ export async function GET(request: NextRequest) {
       return await query
     }, { timeout: 15000, maxRetries: 3 })
 
-    const { data: orders, error } = result
+    const { data: orders, error, count } = result
 
     if (error) {
       logDatabaseError(error, 'orders-get-query')
       return NextResponse.json({ error: error.message }, { status: 500 })
     }
-
-    // Get total count for pagination with retry
-    const countResult = await executeWithRetry(async () => {
-      let countQuery = supabase
-        .from('work_orders')
-        .select('id', { count: 'exact' })
-        .eq('user_id', user.id)
-
-      if (status && status !== 'all') {
-        countQuery = countQuery.eq('status', status)
-      }
-
-      if (clientId) {
-        countQuery = countQuery.eq('client_id', clientId)
-      }
-
-      if (search) {
-        // Search in client name, notes, and order ID
-        countQuery = countQuery.or(`clients.name.ilike.%${search}%,notes.ilike.%${search}%,id.ilike.%${search}%`)
-      }
-
-      return await countQuery
-    }, { timeout: 10000, maxRetries: 2 })
-
-    const { count } = countResult
 
     return NextResponse.json({
       orders: orders || [],
